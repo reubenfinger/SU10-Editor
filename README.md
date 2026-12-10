@@ -130,7 +130,7 @@ The manual documents no messages for editing parameters (loop mode, volume, poin
   - System bytes 7EDh/7EEh and 7FBh also changed during the delete (66 00 → 33 03, 3F → 6A). Their meaning is unknown, and they're preserved.
 - **Free wave memory** is normally erased (FF). The unit can leave a stray byte after the last sample. The editor keeps those bytes whenever the samples end where the unit's did.
 - **Aborted captures**: if a capture holds an aborted start followed by a full dump (for example, header + 40 blocks, then a full dump), the editor uses the last complete dump. That applies to both editing and restoring, so a restore never sends the broken part. A new header during capture also restarts the capture.
-- **Round trip**: all four real dumps so far (the full 09:49 backup, Tonic 808 & TPhaze, Extra Long, and the one with empty pads) rebuild byte-identical.
+- **Round trip**: all seven real dumps tested so far (the full 09:49 backup and its edit, Tonic 808 & TPhaze and its edit, Extra Long, the one with empty pads, and the repaired delete) rebuild byte-identical.
 - **Not yet confirmed**: stereo storage. High's rate is derived from Long rather than measured.
 - **Can't be done**: a partial restore. Receiving a bulk dump clears the whole unit first, and the SU10 doesn't accept SDS. The editor works around this by always sending a complete image that already contains your changes.
 

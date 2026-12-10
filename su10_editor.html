@@ -650,7 +650,7 @@ table.sheet{border-collapse:collapse;width:100%;min-width:760px;font-size:12.5px
      SysEx (own bulk dump). Tx Note On (9n v=127 / v=0 for off), ribbon CC/PB.
    - Program 2 (PC data 01h) + velocity >= 110  → sample plays reversed (p.45)
    - Default note table A1=36 (C1) … D12=83 (B4) (p.57)
-   - MSDS transmit only; ID 1-48 = A1-D12, stereo R = 50+pad (p.62)
+   - MSDS transmit only; a real unit sends ID 0–47 = A1–D12 (the manual says 1–48), stereo R = 50 + pad
    - Bulk dump timing for restore from vitaflo/susend.
    ========================================================================= */
 
@@ -1364,7 +1364,7 @@ const sds = {
     const c = this.cur; this.cur = null;
     const secs = (performance.now() - c.t0) / 1000;
     log(`SDS complete: ${c.len} words in ${secs.toFixed(1)}s, ${c.errs} errors`);
-    if (c.pad < 0 || c.pad >= 48) { log(`Sample ID ${c.id} is outside the SU10 range (1–48, 51–98) — saved as WAV only`, 'err'); download(wavBlob([c.data], c.rate), `sds_id${c.id}.wav`); }
+    if (c.pad < 0 || c.pad >= 48) { log(`Sample ID ${c.id} is outside the SU10 range (0–47, 50–97) — saved as WAV only`, 'err'); download(wavBlob([c.data], c.rate), `sds_id${c.id}.wav`); }
     else {
       const loop = c.lt === 0x7F ? null : { start: c.ls, end: c.le, type: c.lt };
       const ex = captures[c.pad];
@@ -1390,14 +1390,14 @@ function wavBlob(chans, rate) {
   for (let i = 0; i < n; i++) for (let c = 0; c < nc; c++) { const s = clamp(chans[c][i] || 0, -1, 1); v.setInt16(o, s < 0 ? s * 32768 : s * 32767, true); o += 2; }
   return new Blob([buf], { type: 'audio/wav' });
 }
-function drawMini(canvas, data) {
+function drawMini(canvas, data, full = 1) {   // min/max overview; full = the value of full scale (1 for float, 32768 for Int16)
   const dpr = window.devicePixelRatio || 1, w = canvas.clientWidth || 300, h = canvas.clientHeight || 34;
   canvas.width = w * dpr; canvas.height = h * dpr;
   const g = canvas.getContext('2d'); g.scale(dpr, dpr); g.fillStyle = '#f2b544';
   const step = data.length / w;
   for (let x = 0; x < w; x++) {
     let mn = 1, mx = -1; const a = Math.floor(x * step), b = Math.max(a + 1, Math.floor((x + 1) * step));
-    for (let i = a; i < b && i < data.length; i++) { const s = data[i]; if (s < mn) mn = s; if (s > mx) mx = s; }
+    for (let i = a; i < b && i < data.length; i++) { const s = data[i] / full; if (s < mn) mn = s; if (s > mx) mx = s; }
     if (mx < mn) continue;
     g.fillRect(x, (1 - mx) * h / 2, 1, Math.max(1, (mx - mn) * h / 2));
   }
@@ -1475,19 +1475,9 @@ const audition = {
    ========================================================================= */
 const IMA_STEP = [7,8,9,10,11,12,13,14,16,17,19,21,23,25,28,31,34,37,41,45,50,55,60,66,73,80,88,97,107,118,130,143,157,173,190,209,230,253,279,307,337,371,408,449,494,544,598,658,724,796,876,963,1060,1166,1282,1411,1552,1707,1878,2066,2272,2499,2749,3024,3327,3660,4026,4428,4871,5358,5894,6484,7132,7845,8630,9493,10442,11487,12635,13899,15289,16818,18500,20350,22385,24623,27086,29794,32767];
 const IMA_IDX = [-1,-1,-1,-1,2,4,6,8,-1,-1,-1,-1,2,4,6,8];
-function adpcmRoundTrip(x) {
-  const out = new Float32Array(x.length); let pred = 0, idx = 0;
-  for (let i = 0; i < x.length; i++) {
-    const s = clamp(Math.round(x[i] * 32767), -32768, 32767);
-    let diff = s - pred, code = 0; if (diff < 0) { code = 8; diff = -diff; }
-    let step = IMA_STEP[idx], delta = step >> 3;
-    if (diff >= step) { code |= 4; diff -= step; delta += step; } step >>= 1;
-    if (diff >= step) { code |= 2; diff -= step; delta += step; } step >>= 1;
-    if (diff >= step) { code |= 1; delta += step; }
-    pred = clamp(pred + ((code & 8) ? -delta : delta), -32768, 32767);
-    idx = clamp(idx + IMA_IDX[code], 0, 88);
-    out[i] = pred / 32768;
-  }
+function adpcmRoundTrip(x) {        // what the SU10 will play back: the same IMA encoder the dumps use, decoded again
+  const { bytes, p0, i0 } = imaEncode(x), d = imaDecode(bytes, p0, i0), out = new Float32Array(x.length);
+  for (let i = 0; i < x.length; i++) out[i] = d[i] / 32768;
   return out;
 }
 // Windowed-sinc resampler with anti-alias low-pass (Blackman window)
@@ -1700,19 +1690,12 @@ if (navigator.permissions && navigator.requestMIDIAccess) {
 var su = null;
 const SUK = { WAVE_BASE: 0x20000, WAVE_SIZE: 0x60000, WAVE_OFF: 0x4000, REC: 42, SYS: 0x7E0, NOTES: 0x7FC, SECT: 8192, NSECT: 50, BLK: 20 };
 const GRADE_NAMES = ['High', 'Standard', 'Long', 'Extra Long'];
-const GRADE_DEFAULTS = [40100, 29090, 20050, 14550];          // Std, Long, Exlg exact from SU10 MSDS; High = 2 × Long
+const GRADE_DEFAULTS = GRADES.map(g => g.rate);               // Std, Long, Exlg exact from SU10 MSDS; High = 2 × Long
 const GRADE_STATUS = ['2 × Long, fits the manual’s +10% = 44.1 kHz', 'exact, from the SU10’s own MSDS', 'exact, from the SU10’s own MSDS', 'exact, from the SU10’s own MSDS'];
 let gradeRates = (() => {
   let r = store.get('gradeRates', null);
   if (!Array.isArray(r) || r.length !== 4) r = GRADE_DEFAULTS.slice();
-  else if (store.get('gradeRatesV', 1) < 8) {            // migrate earlier guesses, keep anything the user set themselves
-    const olds = [[44100, 22050, 14700, 11640], [39972, 29979, 19986, 14990], [40100, 30075, 20050, 15037], [40100, 30075, 20050, 14435], [40100, 30075, 20050, 14539], [40100, 29082, 20050, 14539]];
-    r = r.map((v, i) => olds.some(o => o[i] === v) ? GRADE_DEFAULTS[i] : v);
-    r[2] = 20050;
-    if ([20050, 22055, 29082].includes(r[1])) r[1] = 29090;   // older builds wrote MSDS rates into whichever grade was selected
-    if ([20050, 22055, 14539, 14435, 14519].includes(r[3])) r[3] = 14550;
-    if ([22055].includes(r[0])) r[0] = 40100;   // Long is exact (MSDS); Extra Long tuning may have landed on Long before the grade selector existed
-  }
+  else if (store.get('gradeRatesV', 1) < 8) r = GRADE_DEFAULTS.slice();   // saved by a build from before the exact MSDS rates
   store.set('gradeRates', r); store.set('gradeRatesV', 8);
   return r;
 })();
@@ -1739,9 +1722,10 @@ function pack7(b) {
 const isSUmsg = m => m[0] === 0xF0 && m[1] === 0x43 && m[3] === 0x7F && m[4] === 0x36;
 
 /* ---------- IMA ADPCM ---------- */
-function imaDecode(bytes, pred, idx) {
+function imaDecode(bytes, pred, idx, states = null) {   // states: {P, I} filled with the decoder state before each byte
   const out = new Int16Array(bytes.length * 2); let o = 0;
   for (let b = 0; b < bytes.length; b++) {
+    if (states) { states.P[b] = pred; states.I[b] = idx; }
     for (let half = 0; half < 2; half++) {
       const n = half ? bytes[b] >> 4 : bytes[b] & 15;
       const st = IMA_STEP[idx]; let d = st >> 3;
@@ -1752,6 +1736,7 @@ function imaDecode(bytes, pred, idx) {
       out[o++] = pred;
     }
   }
+  if (states) { states.P[bytes.length] = pred; states.I[bytes.length] = idx; }
   return out;
 }
 function imaEncode(f) {           // Float32 −1..1 → {bytes, p0, i0}
@@ -1984,15 +1969,9 @@ function suRenderGrid() {
         const from = +t; if (from !== k) (e.altKey ? suCopy(from, k) : suSwap(from, k));
       };
       g.appendChild(c);
-      if (s) requestAnimationFrame(() => drawMiniI16(c.querySelector('canvas'), suPCM(s)));
+      if (s) requestAnimationFrame(() => drawMini(c.querySelector('canvas'), suPCM(s), 32768));
     }
   }
-}
-function drawMiniI16(canvas, d) {
-  const dpr = window.devicePixelRatio || 1, w = canvas.clientWidth || 60, h = canvas.clientHeight || 22;
-  canvas.width = w * dpr; canvas.height = h * dpr; const g = canvas.getContext('2d'); g.scale(dpr, dpr); g.fillStyle = '#f2b544';
-  const step = d.length / w;
-  for (let x = 0; x < w; x++) { let mx = 0; const a = Math.floor(x * step), b = Math.max(a + 1, Math.floor((x + 1) * step)); for (let i = a; i < b; i++) { const v = Math.abs(d[i]); if (v > mx) mx = v; } const y = mx / 32768 * h / 2; g.fillRect(x, h / 2 - y, 1, Math.max(1, 2 * y)); }
 }
 
 /* sample editor */
@@ -2272,8 +2251,8 @@ function suReplace(k, chans, srcRate, label) {
   return status;
 }
 async function suReplaceFromFile(file, k) {
-  try { const b = await ac().decodeAudioData(await file.arrayBuffer()); return suReplace(k, [...Array(Math.min(2, b.numberOfChannels))].map((_, c) => b.getChannelData(c)), b.sampleRate, file.name); }
-  catch (e) { log(`Could not use ${file.name}: ${e.message || e}`, 'err'); return 'fail'; }
+  const it = await decodeOne(file);
+  return it ? suReplace(k, it.chans, it.rate, file.name) : 'fail';
 }
 $('suRepFile').onclick = () => $('suRepInput').click();
 $('suRepInput').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f && su) suReplaceFromFile(f, suSel); };
@@ -2491,13 +2470,14 @@ sds.finish = function () {
 let folderDrag = null;
 const isAudioFile = f => /^audio\//.test(f.type) || /\.(wav|aif|aiff|mp3|flac|ogg|m4a|caf)$/i.test(f.name);
 const escH = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+async function decodeOne(f) {        // any audio file → { name, chans (max 2), rate }, or null with the reason logged
+  try { const b = await ac().decodeAudioData(await f.arrayBuffer()); return { name: f.name, chans: [...Array(Math.min(2, b.numberOfChannels))].map((_, c) => b.getChannelData(c)), rate: b.sampleRate }; }
+  catch (e) { log(`Could not decode ${f.name}: ${e.message || e}`, 'err'); return null; }
+}
 async function decodeFiles(files) {
   lcd.hold('Reading', `${files.length} file${files.length > 1 ? 's' : ''}`);
   const items = [];
-  for (const f of files) {
-    try { const b = await ac().decodeAudioData(await f.arrayBuffer()); items.push({ name: f.name, chans: [...Array(Math.min(2, b.numberOfChannels))].map((_, c) => b.getChannelData(c)), rate: b.sampleRate }); }
-    catch (e) { log(`Could not decode ${f.name}: ${e.message || e}`, 'err'); }
-  }
+  for (const f of files) { const it = await decodeOne(f); if (it) items.push(it); }
   lcd.release();
   return items;
 }
@@ -2719,17 +2699,11 @@ function suBlankImage(name) {
   return img;
 }
 async function suNewFromFiles(files, label, startK = 0) {
-  files = files.filter(isAudioFile).sort((a, b) => (a.relPath || a.webkitRelativePath || a.name).localeCompare(b.relPath || b.webkitRelativePath || b.name, undefined, { numeric: true, sensitivity: 'base' }));
+  files = sortFiles(files);
   if (!files.length) { lcd.msg('No audio', 'in folder'); log('No audio files found there', 'err'); return; }
   if (su && su.dirty && !await ask('<h2>Start a new SU10 memory?</h2><p class="muted">The dump you are editing has unsaved changes, and they will be lost.</p>', 'Start new')) return;
   const skipped = Math.max(0, files.length - 48); files = files.slice(0, 48);
-  lcd.hold('Reading', `${files.length} files`);
-  const items = [];
-  for (const f of files) {
-    try { const b = await ac().decodeAudioData(await f.arrayBuffer()); items.push({ name: f.name, chans: [...Array(Math.min(2, b.numberOfChannels))].map((_, c) => b.getChannelData(c)), rate: b.sampleRate }); }
-    catch (e) { log(`Could not decode ${f.name}`, 'err'); }
-  }
-  lcd.release();
+  const items = await decodeFiles(files);
   if (!items.length) return;
   const prev = su;
   const folder = (files[0].relPath || files[0].webkitRelativePath || '').split('/')[0].replace(/\.[^.]+$/, '') || label;
@@ -3077,18 +3051,9 @@ function chopCuts(f, sr, o) {     // → sorted interior cut points (N−1 of th
   return cuts;
 }
 function imaStates(bytes, p, i) {     // decoder state before each byte (= before each even sample)
-  const P = new Int32Array(bytes.length + 1), I = new Uint8Array(bytes.length + 1);
-  P[0] = p; I[0] = i;
-  for (let b = 0; b < bytes.length; b++) {
-    for (let h = 0; h < 2; h++) {
-      const nb = h ? bytes[b] >> 4 : bytes[b] & 15, st = IMA_STEP[i]; let d = st >> 3;
-      if (nb & 4) d += st; if (nb & 2) d += st >> 1; if (nb & 1) d += st >> 2;
-      p += (nb & 8) ? -d : d; if (p > 32767) p = 32767; else if (p < -32768) p = -32768;
-      i += IMA_IDX[nb]; if (i < 0) i = 0; else if (i > 88) i = 88;
-    }
-    P[b + 1] = p; I[b + 1] = i;
-  }
-  return { P, I };
+  const st = { P: new Int32Array(bytes.length + 1), I: new Uint8Array(bytes.length + 1) };
+  imaDecode(bytes, p, i, st);
+  return st;
 }
 function findRun(N, from, free) {   // first run of N consecutive free pads, searching from 'from' then from A1
   for (const start of [from, 0]) for (let s = start; s + N <= 48; s++) { let ok = true; for (let j = s; j < s + N; j++) if (!free(j)) { ok = false; break; } if (ok) return s; }
